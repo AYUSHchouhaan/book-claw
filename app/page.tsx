@@ -1,65 +1,174 @@
-import Image from "next/image";
+"use client";
+
+import { useEffect, useState } from "react";
+
+interface Book {
+  id: number;
+  title: string;
+  filename: string;
+  uploaded_at: string;
+}
+
+interface Section {
+  id: number;
+  label: string;
+  title: string;
+  content: string;
+}
+
+interface Chapter {
+  id: number;
+  chapter_number: number;
+  title: string;
+  sections: Section[];
+}
 
 export default function Home() {
+  const [file, setFile] = useState<File | null>(null);
+  const [books, setBooks] = useState<Book[]>([]);
+  const [structure, setStructure] = useState<Chapter[]>([]);
+  const [selectedBookId, setSelectedBookId] = useState<number | null>(null);
+  const [status, setStatus] = useState("Ready to upload a PDF.");
+
+  useEffect(() => {
+    fetchBooks();
+  }, []);
+
+  async function fetchBooks() {
+    const response = await fetch("/api/books");
+    if (!response.ok) {
+      setStatus("Unable to load books.");
+      return;
+    }
+
+    const data = await response.json();
+    setBooks(data.books ?? []);
+  }
+
+  async function loadBook(bookId: number) {
+    setStatus("Loading book structure...");
+    const response = await fetch(`/api/books/${bookId}/sections`);
+    if (!response.ok) {
+      setStatus("Unable to load structure.");
+      return;
+    }
+
+    const data = await response.json();
+    setSelectedBookId(bookId);
+    setStructure(data.structure ?? []);
+    setStatus("Structure loaded.");
+  }
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!file) {
+      setStatus("Please choose a PDF file.");
+      return;
+    }
+
+    setStatus("Uploading and extracting PDF...");
+    const formData = new FormData();
+    formData.append("pdf", file);
+
+    const response = await fetch("/api/upload", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      setStatus(error?.error || "Failed to upload PDF.");
+      return;
+    }
+
+    const result = await response.json();
+    setStatus(`PDF extracted: ${result.sections} sections, ${result.chunkCount} chunks stored.`);
+    setFile(null);
+    await fetchBooks();
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+    <main className="min-h-screen bg-slate-950 text-slate-100 px-4 py-8">
+      <div className="mx-auto max-w-5xl space-y-8">
+        <section className="rounded-3xl border border-slate-800 bg-slate-900/95 p-8 shadow-xl">
+          <h1 className="text-4xl font-bold">BookClaw RAG</h1>
+          <p className="mt-3 text-slate-400">Upload a PDF and extract chapters, sections, and chunks into SQLite.</p>
+
+          <form onSubmit={handleSubmit} className="mt-8 space-y-4">
+            <input
+              type="file"
+              accept="application/pdf"
+              onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+              className="w-full rounded-2xl border border-slate-700 bg-slate-950 px-4 py-3 text-slate-100"
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+            <button
+              type="submit"
+              disabled={!file}
+              className="rounded-2xl bg-sky-500 px-5 py-3 font-semibold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Upload PDF
+            </button>
+          </form>
+
+          <p className="mt-4 text-sm text-slate-400">{status}</p>
+        </section>
+
+        <div className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
+          <section className="rounded-3xl border border-slate-800 bg-slate-900/95 p-6">
+            <h2 className="text-2xl font-semibold">Uploaded Books</h2>
+            {books.length === 0 ? (
+              <p className="mt-4 text-slate-500">No books uploaded yet.</p>
+            ) : (
+              <ul className="mt-5 space-y-4">
+                {books.map((book) => (
+                  <li key={book.id} className="rounded-2xl border border-slate-800 bg-slate-950/50 p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <p className="font-semibold">{book.title}</p>
+                        <p className="mt-1 text-sm text-slate-500">{book.filename}</p>
+                        <p className="text-xs text-slate-500">{new Date(book.uploaded_at).toLocaleString()}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => loadBook(book.id)}
+                        className="rounded-full bg-slate-800 px-4 py-2 text-sm text-white transition hover:bg-slate-700"
+                      >
+                        View structure
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="rounded-3xl border border-slate-800 bg-slate-900/95 p-6">
+            <h2 className="text-2xl font-semibold">Book Structure</h2>
+            {selectedBookId === null ? (
+              <p className="mt-4 text-slate-500">Choose a book to preview chapter/section layout.</p>
+            ) : structure.length === 0 ? (
+              <p className="mt-4 text-slate-500">No structure available for this book.</p>
+            ) : (
+              <div className="mt-5 space-y-5">
+                {structure.map((chapter) => (
+                  <div key={chapter.id} className="rounded-2xl border border-slate-800 bg-slate-950/50 p-4">
+                    <h3 className="font-semibold">Chapter {chapter.chapter_number}</h3>
+                    <p className="mt-1 text-sm text-slate-400">{chapter.title}</p>
+                    <div className="mt-4 space-y-3">
+                      {chapter.sections.map((section) => (
+                        <div key={section.id} className="rounded-2xl border border-slate-800 bg-slate-900 p-3">
+                          <p className="font-medium text-slate-100">{section.label}: {section.title}</p>
+                          <p className="mt-2 text-sm leading-6 text-slate-400 whitespace-pre-wrap">{section.content.slice(0, 250)}{section.content.length > 250 ? "..." : ""}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }
