@@ -1,11 +1,11 @@
 import fs from "fs";
 import pdfParse from "pdf-parse";
-import { insertBook, insertChapter, insertSection, insertChunk } from "./db";
+import { RecursiveCharacterTextSplitter } from "langchain/text_splitter";
+import { db } from "./db";
+import { books, chapters, chunks } from "./db/schema";
 
-export interface ParsedSection {
-  chapterNumber: number;
-  sectionNumber: number;
-  label: string;
+interface ParsedChapter {
+  number: number;
   title: string;
   content: string;
 }
@@ -16,138 +16,101 @@ export async function extractTextFromPdf(filePath: string): Promise<string> {
   return pdfData.text || "";
 }
 
-export function parseSectionsFromText(text: string): ParsedSection[] {
-  const lines = text.split(/\r?\n/);
-  const sections: ParsedSection[] = [];
-  let current: ParsedSection | null = null;
+export function parseChaptersFromText(text: string): ParsedChapter[] {
+  // Match patterns like "Chapter 1", "CHAPTER 1", "Chapter 1: Title", etc.
+  const chapterPattern = /(?:^|\n)(?:chapter|ch\.?|part)\s+(\d+)(?:\s*[:\-\.]?\s*(.+?))?(?=\n|chapter|ch\.?|part|\Z)/gim;
+  
+  const chapters: ParsedChapter[] = [];
+  let lastIndex = 0;
+  let match;
+  const regex = new RegExp(chapterPattern);
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) {
-      if (current) {
-        current.content += "\n";
-      }
-      continue;
+  while ((match = regex.exec(text)) !== null) {
+    const chapterNumber = Number(match[1]);
+    const chapterTitle = (match[2] || `Chapter ${chapterNumber}`).trim();
+    const startIndex = match.index;
+
+    // Get content from this chapter up to the next chapter (or end of text)
+    let endIndex = text.length;
+    const nextMatch = regex.exec(text);
+    if (nextMatch) {
+      endIndex = nextMatch.index;
+      regex.lastIndex = match.index; // Reset for next iteration
     }
 
-    const headingMatch = line.match(/^(\d+)\.(\d+)\s+(.+)$/);
-    if (headingMatch) {
-      if (current) {
-        sections.push(current);
-      }
+    const content = text.substring(startIndex + match[0].length, endIndex).trim();
 
-      const chapterNumber = Number(headingMatch[1]);
-      const sectionNumber = Number(headingMatch[2]);
-      const title = headingMatch[3].trim();
-
-      current = {
-        chapterNumber,
-        sectionNumber,
-        label: `${chapterNumber}.${sectionNumber}`,
-        title,
-        content: "",
-      };
-      continue;
+    if (content) {
+      chapters.push({
+        number: chapterNumber,
+        title: chapterTitle,
+        content,
+      });
     }
 
-    if (!current) {
-      current = {
-        chapterNumber: 1,
-        sectionNumber: 1,
-        label: "1.1",
-        title: "Introduction",
-        content: `${line}\n`,
-      };
-      continue;
-    }
-
-    current.content += `${line}\n`;
+    lastIndex = endIndex;
   }
 
-  if (current) {
-    sections.push(current);
-  }
-
-  if (sections.length === 0) {
-    sections.push({
-      chapterNumber: 1,
-      sectionNumber: 1,
-      label: "1.1",
-      title: "Document",
+  // If no chapters found, treat entire text as one chapter
+  if (chapters.length === 0) {
+    chapters.push({
+      number: 1,
+      title: "Chapter 1",
       content: text.trim(),
     });
   }
 
-  return sections;
+  return chapters;
 }
 
-export function chunkText(text: string, maxChars = 1000): string[] {
-  const cleaned = text.replace(/\s+/g, " ").trim();
-  if (!cleaned) return [];
+export async function chunkText(text: string, chunkSize = 1000): Promise<string[]> {
+  const splitter = new RecursiveCharacterTextSplitter({
+    chunkSize,
+    chunkOverlap: 200,
+    separators: ["\n\n", "\n", " ", ""],
+  });
 
-  const chunks: string[] = [];
-  let pointer = 0;
-
-  while (pointer < cleaned.length) {
-    const slice = cleaned.slice(pointer, pointer + maxChars);
-    chunks.push(slice.trim());
-    pointer += maxChars;
-  }
-
-  return chunks;
+  const docs = await splitter.createDocuments([text]);
+  return docs.map((doc) => doc.pageContent);
 }
 
 export async function persistBookFromPdf(filePath: string, filename: string) {
   const rawText = await extractTextFromPdf(filePath);
-  const sections = parseSectionsFromText(rawText);
+  const parsedChapters = parseChaptersFromText(rawText);
 
-  const now = new Date().toISOString();
-  const bookInsert = insertBook.run(filename, filename, now);
+  const title = filename.replace(/\.pdf$/i, "");
+  const bookInsert = db.insert(books).values({ title }).run();
   const bookId = Number(bookInsert.lastInsertRowid);
-
-  const chapterMap = new Map<number, { chapterId: number; order: number }>();
-  let chapterOrder = 0;
 
   let totalChunks = 0;
 
-  for (const section of sections) {
-    let chapter = chapterMap.get(section.chapterNumber);
-    if (!chapter) {
-      chapterOrder += 1;
-      const chapterInsert = insertChapter.run(
+  for (const chapter of parsedChapters) {
+    const chapterInsert = db
+      .insert(chapters)
+      .values({
         bookId,
-        section.chapterNumber,
-        `Chapter ${section.chapterNumber}`,
-        chapterOrder
-      );
-      chapter = {
-        chapterId: Number(chapterInsert.lastInsertRowid),
-        order: chapterOrder,
-      };
-      chapterMap.set(section.chapterNumber, chapter);
+        title: chapter.title,
+      })
+      .run();
+    const chapterId = Number(chapterInsert.lastInsertRowid);
+
+    const textChunks = await chunkText(chapter.content, 1000);
+
+    for (const chunkText of textChunks) {
+      db.insert(chunks)
+        .values({
+          chapterId,
+          text: chunkText,
+        })
+        .run();
+      totalChunks += 1;
     }
-
-    const sectionInsert = insertSection.run(
-      chapter.chapterId,
-      section.label,
-      section.sectionNumber,
-      section.title,
-      section.content.trim(),
-      section.sectionNumber
-    );
-    const sectionId = Number(sectionInsert.lastInsertRowid);
-
-    const chunks = chunkText(section.content, 1000);
-    totalChunks += chunks.length;
-    chunks.forEach((chunk, index) => {
-      insertChunk.run(sectionId, index + 1, chunk);
-    });
   }
 
   return {
     bookId,
-    title: filename,
-    sections: sections.length,
+    title,
+    chapterCount: parsedChapters.length,
     chunkCount: totalChunks,
   };
 }

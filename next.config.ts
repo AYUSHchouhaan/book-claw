@@ -1,7 +1,13 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  serverExternalPackages: [
+    "better-sqlite3",
+    "@lancedb/lancedb",
+    "@xenova/transformers",
+    "sharp",
+    "onnxruntime-node",
+  ],
 };
 
 export default nextConfig;
